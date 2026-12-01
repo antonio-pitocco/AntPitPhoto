@@ -6,7 +6,7 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{DevelopSettings, MaskShape};
 use lightcraft_geom::{Affine, Point};
 use lightcraft_pipeline::geometry::Frame;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::LightcraftApp;
 use crate::render::Slot;
@@ -65,6 +65,10 @@ pub enum Gesture {
     Targeted {
         at: Point,
         acc: f32,
+    },
+    /// Densitometer: a rectangle being dragged from corner `a` (normalized).
+    Density {
+        a: Point,
     },
 }
 
@@ -1273,6 +1277,9 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     if edit && app.ui.hdr_visualize && d.hdr.enabled {
         return Overlay::HdrRange;
     }
+    if app.ui.zone_map {
+        return Overlay::Zones;
+    }
     Overlay::None
 }
 
@@ -1295,7 +1302,7 @@ fn general_cursor(app: &LightcraftApp, ui: &egui::Ui, resp: &egui::Response, img
         return;
     }
     let cursor = match app.ui.tool.as_str() {
-        "wbPicker" | "colorRange" | "pointColor" => egui::CursorIcon::Crosshair,
+        "wbPicker" | "colorRange" | "pointColor" | "densitometer" => egui::CursorIcon::Crosshair,
         tool if tool.starts_with("tat:") => egui::CursorIcon::ResizeVertical,
         _ if img.width() > canvas.width() + 1.0 || img.height() > canvas.height() + 1.0 => {
             if resp.dragged() {
@@ -1327,6 +1334,10 @@ fn general_interaction(
             let _ = app.run("develop.wbPick", json!({"x": n.x, "y": n.y}));
             app.ui.tool.clear();
         }
+        return;
+    }
+    if app.ui.tool == "densitometer" {
+        densitometer(app, ui, resp, map);
         return;
     }
     if let Some(target) = app.ui.tool.strip_prefix("tat:").map(str::to_string) {
@@ -1367,6 +1378,127 @@ fn general_interaction(
         pan_image(app, canvas, img, resp.drag_delta());
     }
     let _ = (native, aspect);
+}
+
+// ------------------------------------------------------------------------ densitometer
+
+/// The densitometer tool: a click measures a point, a drag a rectangle (`develop.sample`, on the
+/// render an export makes); the reading stays on the photo until the next one.
+fn densitometer(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    let Some(photo) = app.session.active() else { return };
+    if app.ui.density.as_ref().is_some_and(|r| r.photo != photo) {
+        app.ui.density = None;
+    }
+    if resp.drag_started()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        app.gesture = Some(Gesture::Density { a: map.norm(q) });
+    }
+    let from = match app.gesture {
+        Some(Gesture::Density { a }) => Some(a),
+        _ => None,
+    };
+    let mut take: Option<(Point, Option<Point>)> = None;
+    if let Some(a) = from {
+        if resp.drag_stopped() {
+            app.gesture = None;
+            if let Some(q) = resp.interact_pointer_pos() {
+                let b = map.norm(q);
+                // a drag shorter than a few pixels is a click
+                take = Some(if map.screen(a).distance(q) < 4.0 { (b, None) } else { (a, Some(b)) });
+            }
+        } else if let Some(q) = resp.interact_pointer_pos() {
+            density_box(ui, map, a, map.norm(q));
+        }
+    } else if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        take = Some((map.norm(q), None));
+    }
+    if let Some((at, to)) = take {
+        let params = match to {
+            None => json!({"point": [at.x, at.y]}),
+            Some(b) => json!({"rect": [at.x, at.y, b.x, b.y]}),
+        };
+        match app.run("develop.sample", params) {
+            Ok(v) => {
+                let result = v.get("regions").and_then(|r| r.get(0)).cloned().unwrap_or(Value::Null);
+                app.ui.density = Some(crate::state::DensityReading { photo, at, to, result });
+            }
+            Err(e) => {
+                app.ui.density = None;
+                app.toast_error(ui.ctx(), e);
+            }
+        }
+    }
+    if let Some(r) = app.ui.density.clone() {
+        if let Some(b) = r.to {
+            density_box(ui, map, r.at, b);
+        } else {
+            let c = map.screen(r.at);
+            let p = top_painter(ui, "density-marker");
+            p.circle_stroke(c, 6.0, Stroke::new(3.0, Color32::from_black_alpha(160)));
+            p.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
+        }
+        let anchor = map.screen(r.to.unwrap_or(r.at));
+        density_readout(ui, anchor, &density_lines(&r.result), map.rect);
+    }
+}
+
+/// The rectangle from `a` to `b` (normalized photo coordinates), as measured: its corners in the
+/// photo's frame.
+fn density_box(ui: &egui::Ui, map: &CanvasMap, a: Point, b: Point) {
+    let pts: Vec<Pos2> =
+        [Point::new(a.x, a.y), Point::new(b.x, a.y), Point::new(b.x, b.y), Point::new(a.x, b.y)].into_iter().map(|q| map.screen(q)).collect();
+    let p = top_painter(ui, "density-box");
+    p.add(egui::Shape::closed_line(pts.clone(), Stroke::new(3.0, Color32::from_black_alpha(140))));
+    p.add(egui::Shape::closed_line(pts, Stroke::new(1.2, Color32::WHITE)));
+}
+
+/// The readout lines of a `develop.sample` region: zone and lightness, the print value and, for an
+/// area, its percentiles and how much of it is full black or paper white.
+pub(crate) fn density_lines(r: &Value) -> Vec<String> {
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let lab = r.get("lab").and_then(Value::as_array).map(|a| a.iter().map(f).collect::<Vec<_>>()).unwrap_or_default();
+    let rgb = r.get("rgb").and_then(Value::as_array).map(|a| a.iter().map(f).collect::<Vec<_>>()).unwrap_or_default();
+    let mut lines = vec![format!(
+        "{} {}   L* {:.1}",
+        crate::i18n::tr("Zone"),
+        r.get("zoneName").and_then(Value::as_str).unwrap_or("?"),
+        lab.first().copied().unwrap_or(0.0)
+    )];
+    lines.push(format!(
+        "{} {:.0}   RGB {:.0} {:.0} {:.0}   a* {:+.1} b* {:+.1}",
+        crate::i18n::tr("Grey"),
+        f(r.get("gray").unwrap_or(&Value::Null)),
+        rgb.first().copied().unwrap_or(0.0),
+        rgb.get(1).copied().unwrap_or(0.0),
+        rgb.get(2).copied().unwrap_or(0.0),
+        lab.get(1).copied().unwrap_or(0.0),
+        lab.get(2).copied().unwrap_or(0.0)
+    ));
+    if let Some(p) = r.get("percentiles").and_then(|p| p.get("gray")) {
+        let g = |k: &str| f(p.get(k).unwrap_or(&Value::Null));
+        lines.push(format!("p0.5 {:.0} · p5 {:.0} · p50 {:.0} · p95 {:.0} · p99.5 {:.0}", g("p0.5"), g("p5"), g("p50"), g("p95"), g("p99.5")));
+        lines.push(format!(
+            "{} {:.1}%   {} {:.1}%",
+            crate::i18n::tr("Full black"),
+            100.0 * f(r.get("fullBlack").unwrap_or(&Value::Null)),
+            crate::i18n::tr("Paper white"),
+            100.0 * f(r.get("fullWhite").unwrap_or(&Value::Null))
+        ));
+    }
+    lines
+}
+
+fn density_readout(ui: &egui::Ui, at: Pos2, lines: &[String], bounds: Rect) {
+    let t = Tokens::get(ui.ctx());
+    let p = top_painter(ui, "density-readout");
+    let galley = p.layout_no_wrap(lines.join("\n"), t.font(12.5), Color32::WHITE);
+    let rect = readout_rect(at, galley.size() + vec2(14.0, 8.0), bounds);
+    p.rect_filled(rect, 4.0, Color32::from_black_alpha(185));
+    p.galley(rect.min + vec2(7.0, 4.0), galley, Color32::WHITE);
+    register(ui.ctx(), "densityReadout", rect);
 }
 
 // ------------------------------------------------------------------------ crop
@@ -2336,7 +2468,7 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
             if resp.clicked() && app.ui.view == crate::state::ViewMode::Compare {
                 // Compare: the clicked photo replaces the active side (or swaps with the other one)
                 if let Err(e) = app.run("compare.set", json!({"id": id.0})) {
-                    app.toast(ui.ctx(), e);
+                    app.toast_error(ui.ctx(), e);
                 }
             } else if resp.clicked() {
                 let m = ui.input(|i| i.modifiers);

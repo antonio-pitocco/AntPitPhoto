@@ -6,6 +6,9 @@
 //! - **Visualize Spots** (Remove tool): a high-pass of the luminance thresholded to black/white,
 //!   so dust spots and specks stand out as white dots. The scale is relative to the image (the
 //!   same spots show at any preview size); the threshold slider (0..100) raises sensitivity.
+//! - **Zone map** (densitometer): the print posterized into the eleven zones of the Zone System by
+//!   lightness (zone = L*/10 rounded: Zone V is L* 50, 18 % grey), each shown at its own grey; full
+//!   black (grey 0–2) blue and paper white (253–255) red, so a placed black or white is seen at once.
 //! - **Mask overlay** (Masking): the evaluated alpha of one mask, drawn as a colour tint, a colour
 //!   tint on a black-and-white image, the image on black / white, or the alpha as white on black
 //!   ([`MaskView`]). Both renderers hand the same alpha plane (the one the render used) to [`apply`].
@@ -39,7 +42,13 @@ pub enum Overlay {
     /// Visualize HDR (photos edited in HDR): the SDR image dimmed to grey, with every pixel the HDR
     /// rendition puts above SDR white painted by how far above it is ([`HDR_BANDS`]).
     HdrRange,
+    /// The Zone System zone of every pixel ([`zone_map`]).
+    Zones,
 }
+
+/// [`Overlay::Zones`] colours (sRGB) of full black and of paper white.
+pub const ZONE_BLACK: [u8; 3] = [40, 90, 255];
+pub const ZONE_WHITE: [u8; 3] = [255, 60, 50];
 
 /// [`Overlay::HdrRange`] colours (sRGB) for 0–1, 1–2, 2–3 and ≥ 3 stops above SDR white.
 pub const HDR_BANDS: [[u8; 3]; 4] = [[255, 214, 92], [255, 150, 40], [235, 64, 52], [214, 60, 210]];
@@ -125,6 +134,7 @@ impl Overlay {
             Overlay::Mask { id, view, color, opacity } => (3, pack_mask(id, view, color, opacity) as f64),
             Overlay::AllMasks { view, color, opacity } => (5, pack_mask(0, view, color, opacity) as f64),
             Overlay::HdrRange => (4, 0.0),
+            Overlay::Zones => (6, 0.0),
         }
     }
 
@@ -135,6 +145,7 @@ impl Overlay {
             2 => Overlay::Spots(v.clamp(0.0, 100.0) as u8),
             3 if v.is_finite() && v >= 0.0 => unpack_mask(v as u64),
             4 => Overlay::HdrRange,
+            6 => Overlay::Zones,
             5 if v.is_finite() && v >= 0.0 => {
                 let rgb = (v as u64 >> 20) & 0xff_ffff;
                 Overlay::AllMasks {
@@ -156,6 +167,7 @@ impl Overlay {
             Overlay::Mask { id, view, color, opacity } => 3 << 60 | pack_mask(id, view, color, opacity),
             Overlay::AllMasks { view, color, opacity } => 5 << 60 | pack_mask(0, view, color, opacity),
             Overlay::HdrRange => 0x4000,
+            Overlay::Zones => 0x5000,
         }
     }
 
@@ -193,6 +205,7 @@ pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, mask: Option<&Plane>,
             }
         }
         Overlay::Spots(t) => spots(img, t, plan.px_per_long),
+        Overlay::Zones => zone_map(img),
         Overlay::Mask { view, color, opacity, .. } => {
             if let Some(a) = mask.filter(|a| (a.width, a.height) == (img.width, img.height)) {
                 mask_view(img, a, view, color, opacity);
@@ -229,6 +242,36 @@ pub fn mask_view(img: &mut Rgba8, a: &Plane, view: MaskView, color: [u8; 3], opa
             };
             let o = out.map(|v| v.round().clamp(0.0, 255.0) as u8);
             *px = [o[0], o[1], o[2], 255];
+        }
+    });
+}
+
+/// Draw [`Overlay::Zones`]: every pixel as the grey of its zone (by the lightness of its encoded
+/// colour), full black and paper white in their warning colours.
+pub fn zone_map(img: &mut Rgba8) {
+    // CIE L* of a relative luminance
+    let l_of = |y: f32| if y > 216.0 / 24389.0 { 116.0 * y.cbrt() - 16.0 } else { 24389.0 / 27.0 * y };
+    // the grey each zone is shown at: its own lightness, back to an sRGB value
+    let zone_grey: [u8; 11] = std::array::from_fn(|z| {
+        let l = z as f32 * 10.0;
+        let y = if l > 8.0 { ((l + 16.0) / 116.0).powi(3) } else { l * 27.0 / 24389.0 };
+        (lightcraft_color::transfer::linear_to_srgb(y) * 255.0).round().clamp(0.0, 255.0) as u8
+    });
+    let w = img.width;
+    for_rows(&mut img.data, w, |_, row| {
+        for px in row.iter_mut() {
+            let lin = [px[0], px[1], px[2]].map(|v| srgb_to_linear(v as f32 / 255.0));
+            let y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+            let l = l_of(y.clamp(0.0, 1.0));
+            let grey = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
+            let c = if grey <= 2.0 {
+                ZONE_BLACK
+            } else if grey >= 253.0 {
+                ZONE_WHITE
+            } else {
+                [zone_grey[((l / 10.0).round() as usize).min(10)]; 3]
+            };
+            *px = [c[0], c[1], c[2], 255];
         }
     });
 }
@@ -312,6 +355,27 @@ mod tests {
     use crate::{RenderRequest, SourceInfo, render};
     use lightcraft_develop::PointColor;
     use lightcraft_raster::Rgb32f;
+
+    #[test]
+    fn zone_map_posterizes_by_lightness_and_flags_full_black_and_white() {
+        // a ramp of greys 0..255
+        let mut img = Rgba8::new(256, 1);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            *p = [i as u8, i as u8, i as u8, 255];
+        }
+        zone_map(&mut img);
+        assert_eq!(&img.data[0][..3], &ZONE_BLACK, "full black");
+        assert_eq!(&img.data[255][..3], &ZONE_WHITE, "paper white");
+        // 18 % grey (sRGB 118) is Zone V, shown at L* 50 (sRGB 119)
+        assert_eq!(img.data[118][0], 119);
+        // eleven greys at most, never decreasing along the ramp
+        let greys: std::collections::BTreeSet<u8> = img.data[3..253].iter().map(|p| p[0]).collect();
+        assert!(greys.len() <= 11, "{greys:?}");
+        assert!(img.data[3..253].windows(2).all(|w| w[0][0] <= w[1][0]));
+        let (k, v) = Overlay::Zones.to_parts();
+        assert_eq!(Overlay::from_parts(k, v), Overlay::Zones);
+        assert_ne!(Overlay::Zones.key(), Overlay::HdrRange.key());
+    }
 
     #[test]
     fn spots_view_marks_specks_at_any_size() {

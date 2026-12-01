@@ -170,3 +170,59 @@ fn bright_lights_curve_is_smooth_monotone_and_bounded() {
         prev = out;
     }
 }
+
+/// `s` with the Effects grain at `amount` (Size `size`, Roughness 0) and seed 7.
+fn with_grain(mut s: DevelopSettings, amount: f64, size: f64) -> DevelopSettings {
+    s.grain = lightcraft_develop::Grain { amount, size, roughness: 0.0, seed: 7 };
+    s
+}
+
+#[test]
+fn grain_inside_a_mask_is_removed_added_finer_or_coarser() {
+    let src = Rgb32f::filled(W, H, [0.18; 3]);
+    let la = |a: LocalAdjustments| left_mask(a);
+    // the Effects grain everywhere
+    let plain = shot(&src, &with_grain(la(LocalAdjustments::default()), 60.0, 100.0));
+    let (inside, outside) = (spread(&plain, 10, 90, luma), spread(&plain, 150, 230, luma));
+    assert!(inside > 2.0 && outside > 2.0, "{inside} {outside}");
+    // Amount −100 in the mask: no grain there, the same grain outside it
+    let off = shot(&src, &with_grain(la(LocalAdjustments { grain: -100.0, ..Default::default() }), 60.0, 100.0));
+    assert!(spread(&off, 10, 90, luma) < 0.6, "{}", spread(&off, 10, 90, luma));
+    assert_eq!(spread(&off, 150, 230, luma), outside);
+    // Amount +60 in the mask with the Effects grain at 0: grain only where the mask is
+    let only = shot(&src, &with_grain(la(LocalAdjustments { grain: 60.0, ..Default::default() }), 0.0, 100.0));
+    assert!(spread(&only, 10, 90, luma) > 2.0, "{}", spread(&only, 10, 90, luma));
+    assert_eq!(spread(&only, 150, 230, luma), 0.0);
+    // the mean brightness is kept
+    let mean =
+        |img: &Rgba8, x0: usize| (4..H - 4).flat_map(|y| (x0..x0 + 80).map(move |x| luma(img.data[y * W + x]))).sum::<f32>() / (80 * (H - 8)) as f32;
+    assert!((mean(&only, 10) - mean(&only, 150)).abs() < 1.5, "{} {}", mean(&only, 10), mean(&only, 150));
+}
+
+#[test]
+fn grain_size_inside_a_mask_makes_the_grain_finer_there() {
+    // big enough that the grain cells span pixels (at preview sizes they are under one pixel)
+    const BW: usize = 1600;
+    const BH: usize = 400;
+    let src = Rgb32f::filled(BW, BH, [0.18; 3]);
+    let render_at = |s: &DevelopSettings| render(&src, &SourceInfo::default(), s, &RenderRequest::fit(BW, BH)).image;
+    // correlation of horizontally adjacent pixels over columns x0..x1: near 1 for coarse grain
+    let corr = |img: &Rgba8, x0: usize, x1: usize| {
+        let v = |x: usize, y: usize| luma(img.data[y * BW + x]);
+        let pairs: Vec<(f32, f32)> = (8..BH - 8).flat_map(|y| (x0..x1).map(move |x| (v(x, y), v(x + 1, y)))).collect();
+        let n = pairs.len() as f32;
+        let (ma, mb) = (pairs.iter().map(|p| p.0).sum::<f32>() / n, pairs.iter().map(|p| p.1).sum::<f32>() / n);
+        let cov = pairs.iter().map(|(a, b)| (a - ma) * (b - mb)).sum::<f32>() / n;
+        let sd = |m: f32, f: &dyn Fn(&(f32, f32)) -> f32| (pairs.iter().map(|p| (f(p) - m).powi(2)).sum::<f32>() / n).sqrt();
+        cov / (sd(ma, &|p| p.0) * sd(mb, &|p| p.1))
+    };
+    let s = with_grain(left_mask(LocalAdjustments { grain_size: -100.0, ..Default::default() }), 60.0, 100.0);
+    let img = render_at(&s);
+    let (fine, coarse) = (corr(&img, 40, 600), corr(&img, 900, 1560));
+    assert!(coarse > 0.7, "coarse grain outside: {coarse}");
+    assert!(fine < coarse - 0.3, "finer inside: {fine} vs {coarse}");
+    // and coarser the other way round
+    let s = with_grain(left_mask(LocalAdjustments { grain_size: 80.0, ..Default::default() }), 60.0, 10.0);
+    let img = render_at(&s);
+    assert!(corr(&img, 40, 600) > corr(&img, 900, 1560) + 0.3);
+}

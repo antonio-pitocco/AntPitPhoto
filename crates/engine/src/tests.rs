@@ -990,6 +990,40 @@ fn quick_develop_adds_to_each_photo() {
 }
 
 #[test]
+fn luminance_range_feathers_are_taken_in_either_spelling_by_both_commands() {
+    use lightcraft_develop::MaskShape;
+    let mut s = demo();
+    let feathers = |s: &Session, m: usize, c: usize| match &active_dev(s).masks[m].components[c].shape {
+        MaskShape::LuminanceRange { lo_feather, hi_feather, .. } => (*lo_feather, *hi_feather),
+        other => panic!("{other:?}"),
+    };
+    // the settings JSON spelling and the documented one, in mask.add and in mask.addComponent
+    s.execute("mask.add", &json!({"kind": "luminanceRange", "lo": 0.0, "hi": 0.45, "hi_feather": 0.08})).unwrap();
+    assert_eq!(feathers(&s, 0, 0), (0.1, 0.08));
+    s.execute("mask.add", &json!({"kind": "luminanceRange", "lo": 0.75, "hi": 1.0, "loFeather": 0.07})).unwrap();
+    assert_eq!(feathers(&s, 1, 0), (0.07, 0.1));
+    s.execute("mask.add", &json!({"kind": "radial"})).unwrap();
+    s.execute(
+        "mask.addComponent",
+        &json!({"op": "intersect", "kind": "luminanceRange", "lo": 0.28, "hi": 0.6, "lo_feather": 0.06, "hi_feather": 0.05}),
+    )
+    .unwrap();
+    assert_eq!(feathers(&s, 2, 1), (0.06, 0.05));
+    s.execute("mask.addComponent", &json!({"op": "intersect", "kind": "luminanceRange", "loFeather": 0.04, "hiFeather": 0.03})).unwrap();
+    assert_eq!(feathers(&s, 2, 2), (0.04, 0.03));
+    // the same value in both spellings is fine; two different values are refused
+    s.execute("mask.add", &json!({"kind": "luminanceRange", "lo_feather": 0.05, "loFeather": 0.05})).unwrap();
+    let n = active_dev(&s).masks.len();
+    let e = s.execute("mask.add", &json!({"kind": "luminanceRange", "lo_feather": 0.05, "loFeather": 0.2})).unwrap_err();
+    assert!(e.to_string().contains("same parameter"), "{e}");
+    assert_eq!(active_dev(&s).masks.len(), n);
+    // the stored shape (develop.merge, mask.update) reads either spelling too
+    let shape: MaskShape =
+        serde_json::from_value(json!({"kind": "luminanceRange", "lo": 0.1, "hi": 0.9, "loFeather": 0.02, "hi_feather": 0.03})).unwrap();
+    assert_eq!(shape, MaskShape::LuminanceRange { lo: 0.1, hi: 0.9, lo_feather: 0.02, hi_feather: 0.03 });
+}
+
+#[test]
 fn mask_components_invert_duplicate_rename_change_mode_and_delete() {
     use lightcraft_develop::MaskOp;
     let mut s = demo();

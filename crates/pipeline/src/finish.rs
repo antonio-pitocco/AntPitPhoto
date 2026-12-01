@@ -279,6 +279,52 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
     ]
 }
 
+/// Grain as the per-pixel stage uses it: amount, cell size (px), roughness, seed.
+pub type GrainParams = (f32, f32, f32, u32);
+
+/// [`GrainParams`] of the grain sliders (Amount, Size, Roughness 0..100) at `px_per_long`.
+fn grain_params(amount: f64, size: f64, roughness: f64, seed: u32, px_per_long: f64) -> GrainParams {
+    let cell = (0.0006 + (size / 100.0) as f32 * 0.0024) * px_per_long as f32;
+    ((amount / 100.0) as f32 * 0.13, cell.max(0.6), (roughness / 100.0) as f32, seed)
+}
+
+/// Grain that masks change ([`lightcraft_develop::LocalAdjustments::grain`]): the photo's grain
+/// (`base`, its amount 0 when the Effects grain is off) and, by mask id, the grain inside each mask
+/// that changes it. Each mask's grain is its own noise field (another seed), blended into the
+/// photo's by the mask's coverage so that the grain keeps its strength across a feathered edge.
+#[derive(Clone, Debug)]
+pub struct GrainLocal {
+    pub base: GrainParams,
+    pub masks: Vec<(u32, GrainParams)>,
+}
+
+impl GrainLocal {
+    fn new(s: &DevelopSettings, effects: bool, px_per_long: f64) -> Option<GrainLocal> {
+        let g = if effects { s.grain } else { lightcraft_develop::Grain { seed: s.grain.seed, ..Default::default() } };
+        let masks: Vec<(u32, GrainParams)> = s
+            .masks
+            .iter()
+            .filter(|m| m.visible && m.adjust.has_grain())
+            .map(|m| {
+                let j = &m.adjust;
+                let v = |base: f64, d: f64| if (base + d).is_finite() { (base + d).clamp(0.0, 100.0) } else { base };
+                let seed = g.seed ^ m.id.wrapping_mul(0x9e37_79b9) ^ 0x6d2b_79f5;
+                (m.id, grain_params(v(g.amount, j.grain), v(g.size, j.grain_size), v(g.roughness, j.grain_roughness), seed, px_per_long))
+            })
+            .collect();
+        (!masks.is_empty()).then(|| GrainLocal { base: grain_params(g.amount, g.size, g.roughness, g.seed, px_per_long), masks })
+    }
+}
+
+/// The grain noise (−1..1 before roughness) of `g` at long-edge position (`gx`, `gy`).
+#[inline]
+fn grain_at(gx: f32, gy: f32, px_per_long: f32, g: GrainParams) -> f32 {
+    let (_, cell, rough, seed) = g;
+    let sc = px_per_long / cell;
+    let n = grain_noise(gx * sc, gy * sc, seed);
+    n * (1.0 - rough * 0.5) + grain_noise(gx * sc * 2.3, gy * sc * 2.3, seed ^ 0x55) * rough * 0.7
+}
+
 /// Everything the per-pixel stage computes once per render: the CPU loop below and the GPU kernel
 /// (`lightcraft-gpu`) both read their parameters from here, so the two cannot drift apart.
 pub struct FinishParams {
@@ -319,6 +365,9 @@ pub struct FinishParams {
     pub ev: f32,
     /// Grain: amount, cell size (px), roughness, seed.
     pub grain: Option<(f32, f32, f32, u32)>,
+    /// Grain changed inside masks (CPU only: the GPU path declines renders with it). When set, the
+    /// CPU uses it instead of [`Self::grain`].
+    pub grain_local: Option<GrainLocal>,
     /// Output px → normalized oriented coordinates.
     pub out_to_norm: lightcraft_geom::Affine,
     pub ow: f64,
@@ -354,10 +403,9 @@ impl FinishParams {
         };
         let ev = s.light.exposure as f32;
         let gain = 2f32.powf(ev);
-        let grain = (s.grain.amount > 0.0 && effects).then(|| {
-            let cell = (0.0006 + (s.grain.size / 100.0) as f32 * 0.0024) * px_per_long as f32;
-            ((s.grain.amount / 100.0) as f32 * 0.13, cell.max(0.6), (s.grain.roughness / 100.0) as f32, s.grain.seed)
-        });
+        let grain =
+            (s.grain.amount > 0.0 && effects).then(|| grain_params(s.grain.amount, s.grain.size, s.grain.roughness, s.grain.seed, px_per_long));
+        let grain_local = GrainLocal::new(s, effects, px_per_long);
         let calibration = s.section_enabled("calibration");
         let peak = s.hdr.peak();
         FinishParams {
@@ -388,6 +436,7 @@ impl FinishParams {
             gain,
             ev,
             grain,
+            grain_local,
             out_to_norm: frame.out_to_norm(w, h),
             ow: frame.ow,
             oh: frame.oh,
@@ -534,6 +583,11 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     // the masks' curves, in the order of `p.masks` (only the ones that have a curve)
     let mask_curves: Vec<(usize, &[Lut1; 3])> =
         p.masks.iter().enumerate().filter_map(|(k, m)| fp.mask_curves.iter().find(|(id, _)| *id == m.id).map(|(_, l)| (k, l))).collect();
+    // the grain of the masks that change it, in the order of `p.masks`
+    let mask_grain: Vec<(usize, &GrainParams)> = match &fp.grain_local {
+        Some(gl) => p.masks.iter().enumerate().filter_map(|(k, m)| gl.masks.iter().find(|(id, _)| *id == m.id).map(|(_, g)| (k, g))).collect(),
+        None => Vec::new(),
+    };
     let out_to_norm = fp.out_to_norm;
     let from_out = fp.toning.as_ref().and_then(|_| invert3(to_out));
     let long = fp.ow.max(fp.oh);
@@ -811,7 +865,32 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                     });
                 }
             }
-            if let Some((amt, cell, rough, seed)) = *grain {
+            if let Some(gl) = &fp.grain_local {
+                // grain changed inside masks: each mask's own grain field blended into the photo's by
+                // its coverage (normalized, so the grain keeps its strength across a feathered edge)
+                let n = out_to_norm.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                let (gx, gy) = ((n.x * fp.ow) as f32 / long as f32, (n.y * fp.oh) as f32 / long as f32);
+                let ppl = fp.px_per_long as f32;
+                let mut amt = gl.base.0;
+                let mut g = grain_at(gx, gy, ppl, gl.base);
+                for (k, mg) in &mask_grain {
+                    let a = p.masks[*k].alpha.data[i].clamp(0.0, 1.0);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let gk = grain_at(gx, gy, ppl, **mg);
+                    g = ((1.0 - a) * g + a * gk) / ((1.0 - a) * (1.0 - a) + a * a).sqrt();
+                    amt += a * (mg.0 - amt);
+                }
+                if amt > 0.0 {
+                    let mut lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2];
+                    if hdr {
+                        lum = lum.clamp(0.0, 1.0);
+                    }
+                    let k = amt * g * (0.35 + 2.6 * lum * (1.0 - lum));
+                    e = e.map(|v| v + k);
+                }
+            } else if let Some((amt, cell, rough, seed)) = *grain {
                 let n = out_to_norm.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
                 let (gx, gy) = ((n.x * fp.ow) as f32 / long as f32, (n.y * fp.oh) as f32 / long as f32);
                 let sc = fp.px_per_long as f32 / cell;

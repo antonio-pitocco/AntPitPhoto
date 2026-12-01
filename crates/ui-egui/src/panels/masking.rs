@@ -36,6 +36,10 @@ pub const LOCAL: &[ControlSpec] = &[
     spec("moire", "Moiré", -100.0, 100.0, 1.0, 0, Track::Centered),
     spec("defringe", "Defringe", -100.0, 100.0, 1.0, 0, Track::Centered),
     spec("lights", "Bright Lights", 0.0, 100.0, 1.0, 0, Track::Gradient { from: "#f4f4f4", to: "#8a8a8a" }),
+    // changes to the Effects grain inside the mask (finer on a face, coarser on a background)
+    spec("grain", "Grain", -100.0, 100.0, 1.0, 0, Track::Centered),
+    spec("grain_size", "Grain Size", -100.0, 100.0, 1.0, 0, Track::Centered),
+    spec("grain_roughness", "Grain Roughness", -100.0, 100.0, 1.0, 0, Track::Centered),
 ];
 
 pub fn local_get(a: &LocalAdjustments, key: &str) -> f64 {

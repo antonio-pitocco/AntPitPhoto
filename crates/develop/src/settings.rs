@@ -932,8 +932,22 @@ pub struct LocalAdjustments {
     /// a neon tube or a window in the frame comes down under paper white instead of staying clipped
     /// whatever the exposure (see `lightcraft_pipeline::finish::compress_lights`).
     pub lights: f64,
+    /// Grain inside the mask (not in Lightroom): changes to the Effects grain's Amount, Size and
+    /// Roughness (−100..100, in the units of those sliders), so the grain can be finer or softer on a
+    /// face and coarser on a background — the darkroom printer's diffusion screen held over part of
+    /// the print. With the Effects grain at 0, a positive amount puts grain only where the mask is.
+    pub grain: f64,
+    pub grain_size: f64,
+    pub grain_roughness: f64,
     /// Local vignette/grain are not in Lightroom; we keep the struct extensible.
     pub amount: f64,
+}
+
+impl LocalAdjustments {
+    /// Whether the mask changes the grain ([`Self::grain`], [`Self::grain_size`], [`Self::grain_roughness`]).
+    pub fn has_grain(&self) -> bool {
+        self.grain != 0.0 || self.grain_size != 0.0 || self.grain_roughness != 0.0
+    }
 }
 
 impl Default for LocalAdjustments {
@@ -959,6 +973,9 @@ impl Default for LocalAdjustments {
             color_hue: 0.0,
             color_sat: 0.0,
             lights: 0.0,
+            grain: 0.0,
+            grain_size: 0.0,
+            grain_roughness: 0.0,
             amount: 100.0,
         }
     }
@@ -1023,7 +1040,10 @@ pub enum MaskShape {
     LuminanceRange {
         lo: f64,
         hi: f64,
+        /// `loFeather` is accepted too (the spelling of `mask.add` / `mask.addComponent`).
+        #[serde(alias = "loFeather")]
         lo_feather: f64,
+        #[serde(alias = "hiFeather")]
         hi_feather: f64,
     },
     DepthRange {

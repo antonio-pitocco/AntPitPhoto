@@ -90,6 +90,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.zoomOut", "Zoom Out", Some("Cmd+-"), "View"),
     ("view.clipping", "Show Clipping", Some("J"), "View"),
     ("view.visualizeHdr", "Visualize HDR", None, "View"),
+    // the print posterized into the Zone System's zones (pairs with the densitometer)
+    ("view.zoneMap", "Zone Map", None, "View"),
     // in grids S expands/collapses stacks (the engine command it shadows)
     ("view.softProof", "Soft Proofing", Some("S"), "View"),
     ("view.histogram", "Histogram", Some("Cmd+Shift+H"), "View"),
@@ -135,6 +137,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("tool.linear", "Linear Gradient", Some("L"), "Window>Tools"),
     ("tool.radial", "Radial Gradient", Some("R"), "Window>Tools"),
     ("tool.wbPicker", "White Balance Selector", Some("W"), "Window>Tools"),
+    // click a point or drag a rectangle on the photo: its print value, L*, zone and percentiles
+    ("tool.densitometer", "Densitometer", None, "Window>Tools"),
     ("tool.none", "No Tool", None, ""),
     // brush size / feather of the active brush (Masking brush, Remove tool and its selected spot)
     ("brush.smaller", "Decrease Brush Size", Some("["), "Window>Tools"),
@@ -768,6 +772,11 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
             app.ui.show_clipping = !app.ui.show_clipping;
             Ok(Value::Null)
         }
+        "view.zoneMap" => {
+            // {on?}; no params toggles
+            app.ui.zone_map = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.zone_map);
+            Ok(json!({"on": app.ui.zone_map}))
+        }
         "view.visualizeHdr" => {
             // {on?}; no params toggles. Shown on photos edited in HDR (see `develop.hdr`).
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);
@@ -1096,6 +1105,24 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
                     app.ui.right = RightPanel::Edit;
                     app.ui.view = ViewMode::Detail;
                     app.ui.tool = "wbPicker".into();
+                }
+                "densitometer" => {
+                    // {on?}; no params toggles. Measures on the photo outside the tool panels
+                    // (crop, masking, remove, red eye own the clicks there)
+                    let on = p.get("on").and_then(Value::as_bool).unwrap_or(app.ui.tool != "densitometer");
+                    if on {
+                        if matches!(app.ui.right, RightPanel::Crop | RightPanel::Remove | RightPanel::RedEye | RightPanel::Masking) {
+                            app.ui.right = RightPanel::Edit;
+                        }
+                        app.ui.view = ViewMode::Detail;
+                        app.ui.tool = "densitometer".into();
+                    } else {
+                        if app.ui.tool == "densitometer" {
+                            app.ui.tool.clear();
+                        }
+                        app.ui.density = None;
+                    }
+                    return Some(Ok(json!({"on": on})));
                 }
                 other => return Some(Err(format!("unknown tool `{other}`"))),
             }

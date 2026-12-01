@@ -656,7 +656,7 @@ pub struct UiState {
     /// the photo that applies to: not an edit, and forgotten on moving to another photo or quitting.
     #[serde(skip)]
     pub grading_hidden: Option<(lightcraft_catalog::PhotoId, [bool; 3])>,
-    /// Active on-canvas tool: "", "brush", "linear", "radial", "wbPicker", "straighten", "remove".
+    /// Active on-canvas tool: "", "brush", "linear", "radial", "wbPicker", "densitometer", "straighten", "remove".
     pub tool: String,
     pub brush_size: f32,
     pub brush_feather: f32,
@@ -674,6 +674,13 @@ pub struct UiState {
     pub point_color_visualize: bool,
     /// Light panel "Visualize HDR": grey below SDR white, colour bands above (HDR edits).
     pub hdr_visualize: bool,
+    /// View ▸ Zone Map: the photo posterized into the Zone System's zones (densitometer).
+    #[serde(skip)]
+    pub zone_map: bool,
+    /// The densitometer's last reading (tool `densitometer`): where it was taken and what
+    /// `develop.sample` measured there; forgotten on moving to another photo.
+    #[serde(skip)]
+    pub density: Option<DensityReading>,
     /// Red Eye panel: selected correction, and whether new ones are pet eyes.
     pub eye: usize,
     pub eye_pet: bool,
@@ -1115,6 +1122,8 @@ impl Default for UiState {
             point_color: 0,
             point_color_visualize: false,
             hdr_visualize: false,
+            zone_map: false,
+            density: None,
             eye: 0,
             eye_pet: false,
             visualize_spots: false,
@@ -1221,4 +1230,15 @@ fn deserialize_favorite_themes<'de, D: serde::Deserializer<'de>>(d: D) -> Result
         }
     }
     Ok(values)
+}
+
+/// A densitometer reading ([`UiState::density`]): the photo, the point or rectangle measured
+/// (normalized photo coordinates, as masks) and `develop.sample`'s result for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DensityReading {
+    pub photo: lightcraft_catalog::PhotoId,
+    pub at: lightcraft_geom::Point,
+    /// The rectangle's other corner (`None`: a point).
+    pub to: Option<lightcraft_geom::Point>,
+    pub result: serde_json::Value,
 }

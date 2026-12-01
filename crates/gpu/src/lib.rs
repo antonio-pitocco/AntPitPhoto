@@ -463,6 +463,8 @@ pub fn try_render(
             || s.masks.iter().any(|m| m.visible && !m.curve.is_identity())
             // nor Bright Lights inside a mask
             || s.masks.iter().any(|m| m.visible && m.adjust.lights > 0.0)
+            // nor grain changed inside a mask
+            || s.masks.iter().any(|m| m.visible && m.adjust.has_grain())
             // print toning neither
             || !s.toning.is_off()
         {

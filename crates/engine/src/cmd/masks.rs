@@ -24,6 +24,29 @@ fn shape_keys(kind: &str) -> &'static [&'static str] {
 /// Parameters `mask.add` / `mask.addComponent` read whatever the kind.
 const COMMON_SHAPE_KEYS: &[&str] = &["kind", "name", "op", "id", "invert"];
 
+/// Other spellings a shape parameter is accepted under (alias → name): the settings JSON stores a
+/// luminance range's feathers as `lo_feather` / `hi_feather`, the commands document `loFeather` /
+/// `hiFeather`; both commands take either, so a value copied from one place works in the other.
+const SHAPE_KEY_ALIASES: &[(&str, &str)] = &[("lo_feather", "loFeather"), ("hi_feather", "hiFeather")];
+
+/// `p` with every [`SHAPE_KEY_ALIASES`] spelling renamed to its documented name. Both spellings of
+/// one parameter with different values is an error: which one was meant can't be guessed.
+fn canonical_shape_params(p: &Value, c: &str) -> Result<Value> {
+    let Some(o) = p.as_object() else { return Ok(p.clone()) };
+    let mut out = o.clone();
+    for (alias, name) in SHAPE_KEY_ALIASES {
+        let Some(v) = out.remove(*alias) else { continue };
+        match out.get(*name) {
+            Some(w) if *w != v => return Err(bad(c, format!("`{alias}` and `{name}` are the same parameter: give one of them"))),
+            Some(_) => {}
+            None => {
+                out.insert((*name).to_string(), v);
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 /// A point given as `[x, y]` or `{x, y}`; `Ok(None)` when absent. Present but not a pair of
 /// finite numbers is an error: a geometry that silently fell back to the default would make a
 /// mask that isn't where the caller put it.
@@ -49,6 +72,7 @@ fn num_param(p: &Value, key: &str, default: f64, c: &str) -> Result<f64> {
 }
 
 fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
+    let p = &canonical_shape_params(p, c)?;
     // a misspelt geometry key (`centre`, `radius`, `from`) used to be ignored: the mask came out
     // at its default place and the caller wasn't told
     if let Some(o) = p.as_object()
@@ -598,7 +622,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, color_hue, color_sat, lights: 0..100 (Bright Lights: brings a lamp or window in the mask under white), amount}}",
+            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, color_hue, color_sat, lights: 0..100 (Bright Lights: brings a lamp or window in the mask under white), grain, grain_size, grain_roughness: −100..100 (added to the Effects grain's Amount, Size and Roughness inside the mask: finer or softer grain on a face, coarser on a background), amount}}",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
@@ -1090,6 +1114,9 @@ fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
         &mut a.noise,
         &mut a.moire,
         &mut a.defringe,
+        &mut a.grain,
+        &mut a.grain_size,
+        &mut a.grain_roughness,
     ] {
         c(v, -100.0, 100.0);
     }

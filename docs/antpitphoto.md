@@ -105,7 +105,7 @@ mostra e le loro versioni web.*
   down, where only noise is left) are rebuilt from the lit rows either side of the band; those
   between 2 and 3 EV are blended towards that. Nothing changes on a photo without bands.
 - **A contrast grade for one tonal zone, with the Luminance Range mask** (`mask.add {kind:
-  "luminanceRange", lo, hi, lo_feather?, hi_feather?}`, Masking panel ▸ Luminance Range): the mask
+  "luminanceRange", lo, hi, loFeather?, hiFeather?}`, Masking panel ▸ Luminance Range): the mask
   selects a band of the photo's own tones, on a scale where `y = (EV over middle grey + 8) / 12`
   (0 = 8 stops under grey, 0.67 = grey, 1 = 4 stops over). Contrast, Clarity or a Mask Curve on it
   give that zone its own grade, as with a split-grade print:
@@ -133,6 +133,40 @@ mostra e le loro versioni web.*
   whose start equals its end, a radial mask without size are errors, not silent defaults.
 - **Export results say what happened to existing files**: `replaced: true` when a file was
   overwritten, `renamedFrom` when a free name (`-2`) was used instead.
+- **Feather names, either spelling**: a Luminance Range's feathers are `loFeather` / `hiFeather`
+  in `mask.add` and `mask.addComponent`, `lo_feather` / `hi_feather` in the settings JSON; both
+  commands (and `mask.update`, `develop.merge`) take either spelling. The two spellings of one
+  feather with different values are refused.
+- **Densitometer** — `develop.sample` (CLI, MCP) and Window ▸ Tools ▸ Densitometer (app): what the
+  photo prints as, read off the render an export makes (sRGB, 16 bit, no output sharpening;
+  1800 px on the long edge unless `size` says otherwise), so a white or a black is placed («place
+  the value you insist on», Picker) without exporting and measuring the file elsewhere.
+  - `{point: [x, y]}` (5×5 px around it; `radius` changes it), `{rect: [x0, y0, x1, y1]}`, or
+    `{regions: [{name, point | rect}, …]}` for several at once; no region = the whole picture.
+    Coordinates are normalized like masks (the uncropped photo; `coords: "export"` reads them on
+    the rendered, cropped picture).
+  - Each region: mean `rgb` (0–255), `gray` (0–255, the value an image editor shows for the 8-bit
+    file: Rec. 601 weights, PIL's `L`), `lab` (CIE L\*a\*b\*, D65: a\* and b\* show a toner's
+    colour), `zone` / `zoneName` (Zone System: zone = L\*/10 rounded, so Zone V is L\* 50, 18 %
+    grey). An area also gets `percentiles` of grey and L\* (0.5, 5, 50, 95, 99.5, as numpy),
+    `zones` (share of the area in each zone 0–X), `fullBlack` (grey ≤ 2) and `fullWhite` (≥ 253).
+  - The render is kept while the photo and its settings do not change: further samples of the
+    same version are immediate (`cached: true`).
+  - In the app: click a point or drag a rectangle on the photo; the reading stays beside it.
+    View ▸ Zone Map shows the photo posterized into the eleven zones, each at its own grey, full
+    black in blue and paper white in red.
+
+  ```sh
+  antpitphoto-cli run --library LIB develop.sample '{"regions":[{"name":"mela","rect":[0.45,0.17,0.57,0.33]},{"name":"fondo","rect":[0.02,0.02,0.2,0.15]},{"name":"luce","point":[0.52,0.22]}]}'
+  ```
+- **Grain inside a mask** (`mask.adjust {values: {grain, grain_size, grain_roughness}}`, −100…100,
+  Masking panel ▸ Grain, Grain Size, Grain Roughness): changes to the Effects grain's Amount, Size
+  and Roughness inside the mask — the darkroom printer's diffusion screen held over part of the
+  print (Smith softened the grain on faces only). Finer, softer grain on a smooth fruit or a
+  face, coarser on a background; with the Effects grain at 0 a positive amount puts grain only
+  where the mask is. The mask's grain is its own noise field, blended into the photo's by the
+  mask's coverage with its strength kept across the feathered edge. Renders with it are made on
+  the processor (like curves and Bright Lights inside masks).
 
 Libraries, presets and settings stay LightCraft's: AntPitPhoto opens the same libraries.
 
