@@ -1447,10 +1447,10 @@ fn grading(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, phot
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 10, bottom: 2 }).show(ui, |ui| {
         ui.label(RichText::new(crate::i18n::tr("Toning")).font(t.font(12.0)).color(t.text_label)).on_hover_text(crate::i18n::tr(
-            "Sepia tones the lights first and reaches into the shadows as it grows; selenium tones the shadows first and deepens the blacks. Both: split toning.",
+            "Sepia tones the lights first and reaches into the shadows as it grows; selenium tones the shadows first and deepens the blacks. Both: split toning. Strength sets the toners' colour; Selenium Dmax how much selenium deepens the blacks, apart from its colour.",
         ));
     });
-    for c in ["toning.sepia", "toning.selenium", "toning.strength"] {
+    for c in ["toning.sepia", "toning.selenium", "toning.strength", "toning.dmax"] {
         control(app, ui, d, c, true);
     }
 }

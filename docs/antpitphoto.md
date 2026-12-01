@@ -58,10 +58,22 @@ mostra e le loro versioni web.*
   16 bit) is converted into the printer's space and tagged with its profile, ready for a home
   print with the driver's colour management off. Soft proof first with the same profile (View ▸
   Soft Proof). Paper border, if any, is converted too (paper white stays paper white).
+  **Grey profiles** (black-and-white printing, e.g. a profile made from a 21-step wedge with
+  QTR-Create-ICC) are accepted too: the file is written with one grey channel (8 or 16 bit) in the
+  profile's grey, tagged with it. Proof and conversion read the profile through one and the same
+  curve (device value → luminance), so on the 21 steps the soft proof and the print agree within
+  ΔL* 2 (tested). `perceptual` maps the photo's black onto the paper's black (black point
+  compensation); `relative` keeps the luminance and clips what the paper can't hold (the proof
+  marks it out of gamut). A colour photo prints its luminance.
 - **Toning** (Color Grading panel, `toning.sepia`, `toning.selenium`, `toning.strength`): a
   darkroom toner, not a split tone. Sepia acts on the lights first and reaches the shadows as it
   grows (bleach-and-redevelop); selenium acts on the shadows first and deepens the blacks
-  (Dmax). Both together give a double-toned print. Strength scales both.
+  (Dmax). Both together give a double-toned print. Strength scales the toners' colour;
+  `toning.dmax` (Selenium Dmax, 0–100, 50 = a normal bath) scales how much selenium deepens the
+  blacks, apart from its colour: on a neutral or cold paper selenium raises the Dmax while its colour
+  barely shows (Moersch), so "print grey, then selenium" is a high Dmax with a low strength (e.g.
+  selenium 25, strength 10, Dmax 60: deep black, no purple). Edits saved before `toning.dmax`
+  existed read it as equal to the strength, so they render as before.
 - **Curves inside masks** (`mask.curve {id?, channel?: master|red|green|blue, points}`, Masking
   panel ▸ Mask Curve): a point curve that acts only inside the mask, blended by its coverage —
   dodging and burning with a grade per zone (hard contrast in the shadows, soft in the sky).
@@ -147,7 +159,7 @@ antpitphoto-cli run --library LIB preset.import '{"paths":["PRESETS/MyLook"]}'
 
 - No Print module (page layout, printer dialog): print proofs go through the export with
   `printProfile`, then the printer driver with its colour management off; CMYK printer profiles
-  and black-point compensation are not available.
+  are not available, and black-point compensation only for grey profiles (perceptual).
 - The border is not drawn in the preview: it is only in the exported file.
 
 ## Licence and attribution

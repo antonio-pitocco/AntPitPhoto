@@ -80,6 +80,8 @@ pub struct Toning {
     selenium: f32,
     /// Colour scale (1 = a normal bath).
     k: f32,
+    /// Selenium's deepening of the blacks (1 = a normal bath), apart from its colour.
+    dmax: f32,
 }
 
 /// Toner colours in Oklab: hue (radians) and the chroma at full tone.
@@ -94,6 +96,7 @@ impl Toning {
             sepia: (t.sepia / 100.0).clamp(0.0, 1.0) as f32,
             selenium: (t.selenium / 100.0).clamp(0.0, 1.0) as f32,
             k: (t.strength / 50.0).clamp(0.0, 2.0) as f32,
+            dmax: (t.dmax / 50.0).clamp(0.0, 2.0) as f32,
         }
     }
 
@@ -121,8 +124,8 @@ impl Toning {
             let c = SELENIUM_CHROMA * self.k * t * silver * (1.0 - l) * 1.6;
             out[1] += c * SELENIUM_HUE.cos();
             out[2] += c * SELENIUM_HUE.sin();
-            // and the blacks deepen (higher Dmax)
-            out[0] -= 0.07 * self.k * t * (1.0 - l) * (1.0 - l) * (1.0 - l);
+            // and the blacks deepen (higher Dmax): its own dose, so a deep black need not be purple
+            out[0] -= 0.07 * self.dmax * t * (1.0 - l) * (1.0 - l) * (1.0 - l);
         }
         out
     }
@@ -972,7 +975,7 @@ mod tests {
 
     #[test]
     fn toners_act_where_the_darkroom_ones_do() {
-        let tone = |sepia: f64, selenium: f64| Toning::new(&lightcraft_develop::Toning { sepia, selenium, strength: 50.0 });
+        let tone = |sepia: f64, selenium: f64| Toning::new(&lightcraft_develop::Toning { sepia, selenium, strength: 50.0, dmax: 50.0 });
         let chroma = |lab: [f32; 3]| lab[1].hypot(lab[2]);
         let (dark, mid, light, paper) = ([0.25, 0.0, 0.0], [0.5, 0.0, 0.0], [0.85, 0.0, 0.0], [1.0, 0.0, 0.0]);
         // a light sepia bath tones the lights, not the shadows; paper white stays white
@@ -994,6 +997,28 @@ mod tests {
         assert!(both.apply(light)[2] > 0.0 && both.apply(dark)[2] < both.apply(light)[2]);
         // off is off
         assert_eq!(tone(0.0, 0.0).apply(mid), mid);
+    }
+
+    #[test]
+    fn antpitlab_selenium_dmax_is_apart_from_its_colour() {
+        let tone = |strength: f64, dmax: f64| Toning::new(&lightcraft_develop::Toning { sepia: 0.0, selenium: 25.0, strength, dmax });
+        let chroma = |lab: [f32; 3]| lab[1].hypot(lab[2]);
+        let dark = [0.12, 0.0, 0.0];
+        // the same colour, deeper blacks
+        let (grey, deep) = (tone(10.0, 10.0).apply(dark), tone(10.0, 90.0).apply(dark));
+        assert!(deep[0] < grey[0] - 0.003, "{grey:?} {deep:?}");
+        assert!((chroma(deep) - chroma(grey)).abs() < 1e-6, "{grey:?} {deep:?}");
+        // the same depth, more colour
+        let (cool, purple) = (tone(10.0, 60.0).apply(dark), tone(60.0, 60.0).apply(dark));
+        assert!((cool[0] - purple[0]).abs() < 1e-6 && chroma(purple) > 4.0 * chroma(cool), "{cool:?} {purple:?}");
+        // a deep, nearly neutral selenium is deeper than the old strong bath and less purple
+        let old = tone(40.0, 40.0).apply(dark);
+        let new = tone(10.0, 60.0).apply(dark);
+        assert!(new[0] < old[0] && chroma(new) < 0.5 * chroma(old), "{old:?} {new:?}");
+        // dmax alone never tints, and does nothing without selenium
+        assert!(chroma(tone(0.0, 100.0).apply(dark)) < 1e-6);
+        let none = Toning::new(&lightcraft_develop::Toning { sepia: 0.0, selenium: 0.0, strength: 50.0, dmax: 100.0 });
+        assert_eq!(none.apply(dark), dark);
     }
 
     #[test]

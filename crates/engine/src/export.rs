@@ -1479,14 +1479,23 @@ pub fn encode_with_metadata(img: &Rgba8, o: &ExportOptions, meta: Option<&Metada
     let mut img = finish_8bit(img, o);
     let space = o.effective_space();
     let mut profile = icc::write_named(named_space(space));
+    // a grey printer profile: the file is one channel, in the profile's grey
+    let mut gray = None;
     if let Some(printer) = print_profile(o)? {
-        printer.convert8(named_space(space), img.data.as_flattened_mut())?;
+        if printer.is_gray() {
+            gray = Some(printer.gray8(named_space(space), img.data.as_flattened())?);
+        } else {
+            printer.convert8(named_space(space), img.data.as_flattened_mut())?;
+        }
         profile = printer.bytes;
     }
     let exif = meta.map(lightcraft_meta::write_exif);
     let xmp = meta.map(|m| lightcraft_meta::write_xmp(m, None));
     let meta = EncodeMeta { icc: Some(&profile), exif: exif.as_deref(), xmp: xmp.as_deref(), ppi: Some(o.ppi) };
-    let e = EncodeImage::rgba8(&img);
+    let e = match &gray {
+        Some(g) => EncodeImage::new(img.width as u32, img.height as u32, 1, Samples::U8(g)),
+        None => EncodeImage::rgba8(&img),
+    };
     let r = match o.format {
         ExportFormat::Jpeg => {
             // 4:4:4 normally; 4:2:0 when targeting a file size (much smaller at equal visual quality).
@@ -1544,8 +1553,9 @@ fn finish_8bit(img: &Rgba8, o: &ExportOptions) -> Rgba8 {
     img
 }
 
-/// The printer profile `o` converts into, read and checked (`None` without one). Only JPEG, PNG
-/// and TIFF are written for printing.
+/// The printer profile `o` converts into, read and checked (`None` without one): RGB, or grey for
+/// a black-and-white print (the file is then one channel). Only JPEG, PNG and TIFF are written for
+/// printing.
 fn print_profile(o: &ExportOptions) -> Result<Option<lightcraft_codecs::proof::PrintProfile>, String> {
     let Some(path) = o.print_profile.as_deref() else { return Ok(None) };
     if !matches!(o.format, ExportFormat::Jpeg | ExportFormat::Png | ExportFormat::Tiff) {
@@ -1664,9 +1674,12 @@ pub fn encode_deep(img: &DeepImage, o: &ExportOptions, meta: Option<&Metadata>) 
         DeepSamples::F32(_) => icc::write_matrix_trc(&img.space.rgb_space(), &lightcraft_codecs::Trc::Linear),
         DeepSamples::U16(_) => icc::write_named(named_space(img.space)),
     };
+    // a grey printer profile: the file is one channel, in the profile's grey
+    let mut gray = None;
     if let Some(printer) = print_profile(o)? {
         let space = named_space(img.space);
         match &mut img.samples {
+            DeepSamples::U16(v) if printer.is_gray() => gray = Some(printer.gray16(space, v)?),
             DeepSamples::U16(v) => printer.convert16(space, v)?,
             DeepSamples::F32(_) => return Err("a printer profile needs an 8- or 16-bit file".into()),
         }
@@ -1676,9 +1689,10 @@ pub fn encode_deep(img: &DeepImage, o: &ExportOptions, meta: Option<&Metadata>) 
     let xmp = meta.map(|m| lightcraft_meta::write_xmp(m, None));
     let meta = EncodeMeta { icc: Some(&profile), exif: exif.as_deref(), xmp: xmp.as_deref(), ppi: Some(o.ppi) };
     let (w, h) = (img.width as u32, img.height as u32);
-    let e = match &img.samples {
-        DeepSamples::U16(v) => EncodeImage::new(w, h, 3, Samples::U16(v)),
-        DeepSamples::F32(v) => EncodeImage::new(w, h, 3, Samples::F32(v)),
+    let e = match (&gray, &img.samples) {
+        (Some(g), _) => EncodeImage::new(w, h, 1, Samples::U16(g)),
+        (None, DeepSamples::U16(v)) => EncodeImage::new(w, h, 3, Samples::U16(v)),
+        (None, DeepSamples::F32(v)) => EncodeImage::new(w, h, 3, Samples::F32(v)),
     };
     let r = match (o.format, &img.samples) {
         (ExportFormat::Png, DeepSamples::F32(v)) if img.space == OutputSpace::Rec2020 => lightcraft_codecs::encode_png_pq(w, h, v, &meta),
@@ -3546,6 +3560,70 @@ mod antpitlab_tests {
         let lin = DeepImage { width: 1, height: 1, space: OutputSpace::Srgb, samples: DeepSamples::F32(vec![0.5; 3]) };
         let DeepSamples::F32(v) = finish_deep(&lin, &o).samples else { panic!("float stays float") };
         assert!((v[0] - 1.0).abs() < 1e-6, "paper white is linear 1.0");
+    }
+
+    /// A minimal ICC v2 grey printer profile: `kTRC` with the paper's black at Y = `ymin`, a dim white.
+    fn grey_printer_profile(ymin: f64) -> Vec<u8> {
+        let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+        let xyz = |x: f64, y: f64, z: f64| [b"XYZ ".to_vec(), vec![0; 4], s15(x).to_vec(), s15(y).to_vec(), s15(z).to_vec()].concat();
+        let curve: Vec<u8> = (0..256u32)
+            .flat_map(|i| {
+                let d = i as f64 / 255.0;
+                (((ymin + (1.0 - ymin) * d.powf(2.2)) * 65535.0).round() as u16).to_be_bytes()
+            })
+            .collect();
+        let ktrc = [b"curv".to_vec(), vec![0; 4], 256u32.to_be_bytes().to_vec(), curve].concat();
+        let text = b"AntPitLab test grey\0";
+        let desc = [b"desc".to_vec(), vec![0; 4], (text.len() as u32).to_be_bytes().to_vec(), text.to_vec(), vec![0; 4 + 4 + 2 + 1 + 67]].concat();
+        let tags = [(*b"desc", desc), (*b"wtpt", xyz(0.9642 * 0.95, 0.94, 0.8249 * 0.9)), (*b"kTRC", ktrc)];
+        let mut offset = 128 + 4 + 12 * tags.len();
+        let (mut table, mut data) = ((tags.len() as u32).to_be_bytes().to_vec(), Vec::new());
+        for (sig, body) in &tags {
+            table.extend_from_slice(sig);
+            table.extend_from_slice(&(offset as u32).to_be_bytes());
+            table.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            let padded = body.len().div_ceil(4) * 4;
+            data.extend_from_slice(body);
+            data.resize(data.len() + padded - body.len(), 0);
+            offset += padded;
+        }
+        let mut h = vec![0u8; 128];
+        h[0..4].copy_from_slice(&(offset as u32).to_be_bytes());
+        h[8..12].copy_from_slice(&[2, 0x10, 0, 0]);
+        h[12..16].copy_from_slice(b"prtr");
+        h[16..20].copy_from_slice(b"GRAY");
+        h[20..24].copy_from_slice(b"XYZ ");
+        h[36..40].copy_from_slice(b"acsp");
+        h[68..80].copy_from_slice(&[s15(0.9642), s15(1.0), s15(0.8249)].concat());
+        [h, table, data].concat()
+    }
+
+    #[test]
+    fn antpitlab_grey_printer_profile_writes_a_one_channel_16_bit_file() {
+        let dir = std::env::temp_dir().join(format!("lc-grey-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("grey.icc");
+        let icc = grey_printer_profile(0.0125);
+        std::fs::write(&path, &icc).unwrap();
+        let o =
+            ExportOptions::from_params(&json!({"format": "tiff", "bitDepth": 16, "colorSpace": "adobeRgb", "printProfile": path.to_str().unwrap()}))
+                .unwrap();
+        // a 21-step grey wedge, black to white
+        let wedge: Vec<u16> = (0..21u32).flat_map(|i| [(i * 65535 / 20) as u16; 3]).collect();
+        let img = DeepImage { width: 21, height: 1, space: OutputSpace::AdobeRgb, samples: DeepSamples::U16(wedge) };
+        let bytes = encode_deep(&img, &o, None).unwrap();
+        let d = lightcraft_codecs::decode(&bytes, Default::default()).unwrap();
+        assert!(d.grayscale && d.bit_depth == 16, "grey {} bits {}", d.grayscale, d.bit_depth);
+        // the file carries the grey profile, and reads back (through it) as the wedge, paper black first
+        assert!(bytes.windows(icc.len()).any(|w| w == icc.as_slice()), "the profile is embedded");
+        let y: Vec<f32> = (0..21).map(|x| d.image.get(x, 0)[1]).collect();
+        assert!((y[0] - 0.0125).abs() < 0.003 && y[20] > 0.98, "{y:?}");
+        assert!(y.windows(2).all(|w| w[1] > w[0]), "{y:?}");
+        // 8-bit JPEG too: one channel
+        let o8 = ExportOptions::from_params(&json!({"format": "jpeg", "printProfile": path.to_str().unwrap()})).unwrap();
+        let jpg = encode_image(&Rgba8::filled(4, 4, [90, 90, 90, 255]), &o8).unwrap();
+        assert!(lightcraft_codecs::decode(&jpg, Default::default()).unwrap().grayscale);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

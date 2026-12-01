@@ -550,20 +550,59 @@ impl ColorGrading {
 /// - Both: split (double) toning, sepia in the lights and selenium in the shadows.
 ///
 /// `strength` (0..100, 50 = a normal bath) scales the colour; paper white is never tinted.
+/// `dmax` (0..100, 50 = a normal bath) scales how much selenium deepens the blacks, apart from its
+/// colour: on a neutral or cold paper selenium raises the Dmax and separates the deep shadows while
+/// its colour barely shows (Moersch), so a deep `dmax` with a low `strength` is "print grey, then
+/// selenium" without the purple. Settings written before `dmax` existed read it as `strength`
+/// (colour and density moved together then), so old edits render as they did.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "ToningFields", into = "ToningFields")]
 pub struct Toning {
     /// 0..100: how far down from the lights sepia reaches.
     pub sepia: f64,
     /// 0..100: how far up from the shadows selenium reaches.
     pub selenium: f64,
-    /// 0..100.
+    /// 0..100: the toners' colour.
     pub strength: f64,
+    /// 0..100: how much selenium deepens the blacks (Dmax). Not written while it equals
+    /// `strength`, so settings that never set it keep their JSON and `hash64`.
+    pub dmax: f64,
+}
+
+/// [`Toning`] as stored: `dmax` is missing in settings written before it existed, and left out
+/// while it equals `strength`.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct ToningFields {
+    sepia: f64,
+    selenium: f64,
+    strength: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dmax: Option<f64>,
+}
+
+impl Default for ToningFields {
+    fn default() -> Self {
+        let t = Toning::default();
+        Self { sepia: t.sepia, selenium: t.selenium, strength: t.strength, dmax: None }
+    }
+}
+
+impl From<ToningFields> for Toning {
+    fn from(f: ToningFields) -> Self {
+        Toning { sepia: f.sepia, selenium: f.selenium, strength: f.strength, dmax: f.dmax.unwrap_or(f.strength) }
+    }
+}
+
+impl From<Toning> for ToningFields {
+    fn from(t: Toning) -> Self {
+        ToningFields { sepia: t.sepia, selenium: t.selenium, strength: t.strength, dmax: (t.dmax != t.strength).then_some(t.dmax) }
+    }
 }
 
 impl Default for Toning {
     fn default() -> Self {
-        Self { sepia: 0.0, selenium: 0.0, strength: 50.0 }
+        Self { sepia: 0.0, selenium: 0.0, strength: 50.0, dmax: 50.0 }
     }
 }
 

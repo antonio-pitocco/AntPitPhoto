@@ -243,6 +243,7 @@ controls! {
     "toning.sepia" => toning.sepia, "Sepia", Grading, 0, 100, 0, 1, 0, Gradient { from: "#8a8a8a", to: "#a87848" };
     "toning.selenium" => toning.selenium, "Selenium", Grading, 0, 100, 0, 1, 0, Gradient { from: "#8a8a8a", to: "#6a4660" };
     "toning.strength" => toning.strength, "Toning Strength", Grading, 0, 100, 50, 1, 0, Plain;
+    "toning.dmax" => toning.dmax, "Selenium Dmax", Grading, 0, 100, 50, 1, 0, Gradient { from: "#5a5a5a", to: "#0a0a0a" };
     "effects.texture" => effects.texture, "Texture", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.clarity" => effects.clarity, "Clarity", Effects, -100, 100, 0, 1, 0, Centered;
     "effects.dehaze" => effects.dehaze, "Dehaze", Effects, -100, 100, 0, 1, 0, Centered;
