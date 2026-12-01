@@ -52,7 +52,12 @@ mostra e le loro versioni web.*
   demosaic), denoised in white-balanced linear Rec.2020 and brought back to camera RGB, clipped areas kept as
   recorded. Installed beside the Bayer model, it goes with it (the Bayer model stays the one in use for Bayer
   files). It runs on the processor only (the graphics-card path takes mosaic models), so a 40 MP X100VI file
-  takes minutes, in the background like the others.
+  takes minutes, in the background like the others (measured 01/12/2026 on the MacBook Pro: 3 min 8 s
+  for the ISO 5000 X100VI test file, export of the denoised picture included, with another build
+  running beside it; 2 min 16 s on 12/11). Install both models from Settings ▸ AI Denoise, or
+  headless with `denoise.models.download {id: "rawnind-bayer" | "rawnind-linear", acknowledged:
+  true}` in a session that stays open until `denoise.models.downloads` says `installed` (the MCP
+  server; a one-shot `run` ends before the download does).
 - **Printer profile on export** — `printProfile` (path of an RGB printer + paper ICC profile) and
   `printIntent` (`perceptual`, default, or `relative`) in `app.export`: the JPEG, PNG or TIFF (8 or
   16 bit) is converted into the printer's space and tagged with its profile, ready for a home
@@ -156,6 +161,10 @@ mostra e le loro versioni web.*
     View ▸ Zone Map shows the photo posterized into the eleven zones, each at its own grey, full
     black in blue and paper white in red.
 
+  Measured on the X100VI test print (01/12/2026, 1800 px): the apple's highlight p99.5 grey
+  244.9, the background median 6.7, the basket's net median 12.9 — the same as PIL on the
+  exported PNG within rounding; 1.4 s for the first reading, 38 ms for the next ones.
+
   ```sh
   antpitphoto-cli run --library LIB develop.sample '{"regions":[{"name":"mela","rect":[0.45,0.17,0.57,0.33]},{"name":"fondo","rect":[0.02,0.02,0.2,0.15]},{"name":"luce","point":[0.52,0.22]}]}'
   ```
@@ -166,7 +175,10 @@ mostra e le loro versioni web.*
   face, coarser on a background; with the Effects grain at 0 a positive amount puts grain only
   where the mask is. The mask's grain is its own noise field, blended into the photo's by the
   mask's coverage with its strength kept across the feathered edge. Renders with it are made on
-  the processor (like curves and Bright Lights inside masks).
+  the processor (like curves and Bright Lights inside masks). On the X100VI test print (grain 12),
+  `grain: -4, grain_size: -20` on the apple's mask took its grain from 1.25 to 0.96 grey levels and
+  the correlation of neighbouring pixels from 0.74 to 0.60 (finer), with the pixels outside the mask
+  unchanged.
 
 Libraries, presets and settings stay LightCraft's: AntPitPhoto opens the same libraries.
 

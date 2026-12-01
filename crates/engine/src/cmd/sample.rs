@@ -61,7 +61,7 @@ pub fn measured(s: &mut Session, id: lightcraft_catalog::PhotoId, size: u64) -> 
         .map_err(|e| bad(C, e.to_string()))?;
     let (w, h) = crate::export::output_size(&p, &opts);
     let job = s.export_job(id, w, h, lightcraft_pipeline::OutputSpace::Srgb, lightcraft_pipeline::OutputDepth::U16).map_err(|e| bad(C, e))?;
-    let key = (job.key, id.0 as u64, s.library_generation(), w, h, job.source_key);
+    let key = (job.key, id.0, s.library_generation(), w, h, job.source_key);
     if let Some((k, m)) = LAST.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
         && *k == key
     {
@@ -360,12 +360,13 @@ mod tests {
         assert_eq!(left["zone"], 0);
         let right = measure(&m, &pixels(&m, &Region::Point(Point::new(0.999, 0.5)), false, 2).unwrap(), false);
         assert_eq!(right["zoneName"], "X");
-        // the right fifth: its percentiles go from about 204 to 255, mostly zones IX and X
+        // the right fifth: its percentiles go from about 204 to 255 (L* 82 to 100), zones VIII to X
         let r = measure(&m, &pixels(&m, &Region::Rect([0.8, 0.0, 1.0, 1.0]), false, 0).unwrap(), true);
         let p = &r["percentiles"]["gray"];
         assert!(p["p0.5"].as_f64().unwrap() > 200.0 && p["p99.5"].as_f64().unwrap() > 254.0, "{p}");
         let z = r["zones"].as_array().unwrap();
-        assert!(z[9].as_f64().unwrap() + z[10].as_f64().unwrap() > 0.9, "{z:?}");
+        let share = |k: usize| z[k].as_f64().unwrap();
+        assert!(share(8) + share(9) + share(10) > 0.99 && share(9) + share(10) > 0.75, "{z:?}");
         assert!(r["fullWhite"].as_f64().unwrap() > 0.0 && r["fullBlack"].as_f64().unwrap() == 0.0);
         // outside the picture, or an empty rectangle: refused
         assert!(pixels(&m, &Region::Point(Point::new(1.2, 0.5)), false, 0).is_err());
