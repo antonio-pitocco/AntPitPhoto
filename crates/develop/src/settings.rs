@@ -136,6 +136,10 @@ pub struct DevelopSettings {
     pub geometry: Geometry,
     pub crop: Crop,
     pub orientation: Orientation,
+    /// The masks, in order. Their ids are unique once read: a settings file written by hand
+    /// (`render --settings`, `develop.merge`) often names none, and every mask would read as id 0
+    /// (see [`de_masks`]).
+    #[serde(deserialize_with = "de_masks")]
     pub masks: Vec<Mask>,
     pub spots: Vec<Spot>,
     pub red_eye: Vec<RedEye>,
@@ -1165,6 +1169,27 @@ impl MaskCurve {
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+/// Reads the masks and gives each one an id of its own: the first mask holding an id keeps it, a
+/// later mask with the same id (masks without one all read as 0) gets the next free id. What is
+/// keyed by mask id downstream (each mask's curve and grain, the overlays, the `mask.*` commands)
+/// would otherwise reach every mask sharing the id: a curve in one mask darkened the others.
+fn de_masks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Mask>, D::Error> {
+    let mut masks = Vec::<Mask>::deserialize(d)?;
+    let mut next = masks.iter().map(|m| m.id).max().map_or(1, |m| m.wrapping_add(1));
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..masks.len() {
+        if !seen.insert(masks[i].id) {
+            // a free id (one no mask has, read or still to read)
+            while seen.contains(&next) || masks[i..].iter().any(|m| m.id == next) {
+                next = next.wrapping_add(1);
+            }
+            masks[i].id = next;
+            seen.insert(next);
+        }
+    }
+    Ok(masks)
 }
 
 impl Default for Mask {

@@ -226,3 +226,36 @@ fn grain_size_inside_a_mask_makes_the_grain_finer_there() {
     let img = render_at(&s);
     assert!(corr(&img, 40, 600) > corr(&img, 900, 1560) + 0.3);
 }
+
+#[test]
+fn a_mask_curve_stays_in_its_mask_when_the_json_gives_no_ids() {
+    // A settings file written by hand (`render --settings`, `develop.merge`) names no mask ids: two
+    // masks, the right one darkened with Exposure, the left one with a steep curve of its own. The
+    // curve must not reach the right mask's area (it did: both masks read as id 0, and the curve
+    // was blended in by every mask's coverage).
+    let src = Rgb32f::from_fn(W, H, |x, y| [0.05 + 0.25 * (x as f32 / W as f32) + 0.01 * noise(x, y, 3); 3]);
+    let settings = |curve: bool| {
+        let mut left = serde_json::json!({
+            "name": "left, curve",
+            "components": [{"op": "add", "shape": {"kind": "linear", "start": {"x": 0.45, "y": 0.5}, "end": {"x": 0.46, "y": 0.5}}}],
+            "adjust": {"amount": 100}
+        });
+        if curve {
+            left["curve"] = serde_json::json!({"master": [{"x": 0.0, "y": 0.0}, {"x": 0.5, "y": 0.2}, {"x": 1.0, "y": 1.0}]});
+        }
+        let right = serde_json::json!({
+            "name": "right, burn",
+            "components": [{"op": "add", "shape": {"kind": "linear", "start": {"x": 0.55, "y": 0.5}, "end": {"x": 0.54, "y": 0.5}}}],
+            "adjust": {"amount": 100, "exposure": -0.45}
+        });
+        DevelopSettings::default().merged(&serde_json::json!({"masks": [right, left]})).unwrap()
+    };
+    let (with, without) = (shot(&src, &settings(true)), shot(&src, &settings(false)));
+    let mean = |img: &Rgba8, x0: usize, x1: usize| {
+        (4..H - 4).flat_map(|y| (x0..x1).map(move |x| luma(img.data[y * W + x]))).sum::<f32>() / ((x1 - x0) * (H - 8)) as f32
+    };
+    // the curve works inside its mask…
+    assert!(mean(&with, 10, 90) < mean(&without, 10, 90) - 5.0, "{} {}", mean(&with, 10, 90), mean(&without, 10, 90));
+    // …and nowhere else: the burnt right side is the same with or without it
+    assert_eq!(mean(&with, 150, 230), mean(&without, 150, 230));
+}

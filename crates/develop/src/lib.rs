@@ -178,6 +178,25 @@ mod tests {
     }
 
     #[test]
+    fn masks_read_without_ids_or_with_the_same_id_get_ids_of_their_own() {
+        let m = |id: Option<u32>| match id {
+            Some(id) => json!({"id": id, "name": "m"}),
+            None => json!({"name": "m"}),
+        };
+        let ids =
+            |v: Vec<serde_json::Value>| DevelopSettings::from_json(&json!({"masks": v})).unwrap().masks.iter().map(|m| m.id).collect::<Vec<_>>();
+        // a hand-written file names none: 0 for the first, fresh ids for the rest
+        assert_eq!(ids(vec![m(None), m(None), m(None)]), [0, 1, 2]);
+        // unique ids are kept as they are; a repeated one moves past every id in the file
+        assert_eq!(ids(vec![m(Some(1)), m(Some(2)), m(Some(3))]), [1, 2, 3]);
+        assert_eq!(ids(vec![m(Some(4)), m(None), m(Some(4)), m(Some(2))]), [4, 0, 5, 2]);
+        assert_eq!(ids(vec![m(Some(u32::MAX)), m(Some(u32::MAX)), m(None)]), [u32::MAX, 1, 0]);
+        // merging a partial without ids (`develop.merge`, `render --settings`) gives the same
+        let merged = DevelopSettings::default().merged(&json!({"masks": [m(None), m(None)]})).unwrap();
+        assert_eq!(merged.masks.iter().map(|m| m.id).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
     fn white_balance_scale_reads_absent_as_legacy_and_writes_only_kelvin() {
         // settings from before the scale existed: no field, `Legacy`, and written back without it
         let old = json!({"wb": {"mode": "custom", "temp": 5800.0, "tint": 3.0}});
